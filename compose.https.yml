@@ -1,0 +1,21 @@
+services:
+  db:
+    restart: unless-stopped
+  api:
+    restart: unless-stopped
+  nginx:
+    image: nginx:stable-alpine
+    restart: unless-stopped
+    depends_on:
+      - api
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN: ${DOMAIN:?set the approved DNS name}
+      NGINX_ENVSUBST_FILTER: "^DOMAIN$"
+    volumes:
+      - ./nginx/site.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ${CERT_LIVE_DIR:?set the absolute certificate lineage path}:/etc/letsencrypt/live/${DOMAIN}:ro
+      - ${CERT_ARCHIVE_DIR:?set the matching archive path}:/etc/letsencrypt/archive/${DOMAIN}:ro
+      - /var/www/tiket-acme:/var/www/tiket-acme:ro

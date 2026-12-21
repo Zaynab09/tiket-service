@@ -3,6 +3,8 @@ import asyncio
 from alembic import context
 from sqlalchemy.engine import Connection
 
+from app.bookings.models import Booking
+from app.seats.models import HallSettings, Seat
 from app.core.database import Base, engine
 
 

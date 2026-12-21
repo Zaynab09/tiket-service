@@ -3,6 +3,8 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from app.bookings.routes import router as booking_router
+from app.seats.routes import router as seat_router
 from app.core.database import engine
 
 
@@ -13,3 +15,5 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="Ticket Service", lifespan=lifespan)
+app.include_router(seat_router)
+app.include_router(booking_router)

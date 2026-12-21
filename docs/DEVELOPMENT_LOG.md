@@ -332,3 +332,27 @@ Git-объектов файлов в трёх коммитах ветки. Ск�
 origin feature/deployment. Через gh pr create открыт [PR №3](https://github.com/Zaynab09/tiket-service/pull/3).
 gh pr view подтвердил OPEN и базу develop. Результаты обоих прогонов указаны
 в описании. Для слияния ожидается отдельное подтверждение Student 1.
+
+## 22 декабря 2026, с 02:07 · Слияние PR №3 и передача проекта
+
+На feature/deployment проверены git status, git diff --check, история, состав
+PR и целевая ветка. Временный PostgreSQL: alembic check успешен; pytest -q
+--durations=3 дал 9 passed за 19,07 с с прежним предупреждением Starlette.
+Волна 500 запросов в этом прогоне завершилась за 5,77 с. Через gh pr merge
+--merge --match-head-commit объединён проверенный a3e8c47. gh pr view подтвердил
+MERGED и 1eec0ba. После git fetch origin, git switch develop и git merge --ff-only
+origin/develop сверены git branch -avv и git ls-remote --heads origin. Пары
+локальная/удалённая совпали: develop 1eec0ba, main b17b770, feature/payment
+b80e4e5, feature/booking 51deadb, feature/project-setup 2d0e48e, feature/deployment
+a3e8c47. Работающий Compose-стенд не перезапускался. HTTP-проверки после слияния:
+Swagger 200, /seats 200, неизвестный UUID и отсутствующее место 404, reset без
+токена 401. Успешный reset на рабочем стенде не выполнялся.
+
+В локальной docs/student-1-handoff от 1eec0ba созданы SWAGGER_STUDENT_1.md и
+STUDENT_1_RESULT.md, обновлены STUDENT_2_HANDOFF.md, STUDENT_1_CHECKLIST.md,
+DEFENSE_STUDENT_1.md и этот журнал в docs/. Коммит итоговых документов —
+«Prepare post-merge Swagger walkthrough and Student 1 handoff». Код и библиотеки
+не менялись. Для защиты записаны разграничение доступности и сохранности данных
+и вопросы по приёмке 502, публичному домену и платёжной интеграции. Остаются
+публичный деплой, настройка доступа напарника при необходимости, его модуль и
+совместная проверка. Отправка документов на GitHub в этом шаге не выполнялась.

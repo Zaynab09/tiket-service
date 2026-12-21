@@ -63,3 +63,5 @@ Locust проверяет ответы 201 и 409. Точный результа
 ## Docker, HTTPS и эксплуатация
 
 Порядок запуска, проверка восстановления под нагрузкой, конфигурация Nginx и выпуск сертификата описаны в [инструкции развёртывания](docs/DEPLOYMENT.md). Команда локальной контейнерной проверки — `.venv/bin/python scripts/check_compose.py`.
+
+[Чек-лист сдачи Student 1](docs/STUDENT_1_CHECKLIST.md) · [Получение основы и контракт для Student 2](docs/STUDENT_2_HANDOFF.md) · [Подготовка к защите](docs/DEFENSE_STUDENT_1.md).

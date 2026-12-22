@@ -48,12 +48,53 @@ Compose собирает образ nginx из frontend/ (на сервере н
 Перед миграцией на сервере создайте резервную копию в закрытом каталоге командой `docker compose exec -T db pg_dump -U tickets -Fc tickets > tickets.dump`. Проверяйте восстановление в отдельной тестовой базе. При обычном обновлении сохраните .env и имя Compose-проекта, выполните `docker compose up --build -d`, проверьте версию миграции и GET /seats. Ключ --volumes у команды down удаляет данные проекта. Проверочный сценарий оставляет свой том и контейнеры на месте.
 
 
+## Обновление с версии без платежей
+
+Применяйте этот порядок, когда на сервере уже работает прежняя версия: старый и новый код не должны одновременно вести платежи. Каталог закрытых копий выберите сами.
+
+```bash
+docker compose exec -T db pg_dump -U tickets -Fc tickets > tickets.dump
+docker compose stop api
+docker compose up --build -d
+docker compose exec -T api alembic current   # 0004_payment_uncertainty (head)
+```
+
+Если в .env изменились TEAM_TOKEN, PAYMENT_URL или HOLD_SECONDS, выполните `docker compose up -d`: команда `restart` старые значения не заменит. HOLD_SECONDS задаёт только начальное значение, дальше срок хранится в базе и меняется через reset.
+
+## Проверка после публикации
+
+С внешнего компьютера, DOMAIN — выданный адрес:
+
+| Команда | Ожидается |
+|---|---|
+| `curl -I "http://$DOMAIN/ui/"` | 308 на HTTPS |
+| `curl -fsS -o /dev/null -w '%{http_code}\n' "https://$DOMAIN/ui/"` | 200 |
+| `curl -fsS -o /dev/null -w '%{http_code}\n' "https://$DOMAIN/docs"` | 200 |
+| `curl -fsS "https://$DOMAIN/seats"` | список мест |
+| `curl -s -o /dev/null -w '%{http_code}\n' -X POST "https://$DOMAIN/webhooks/payment" -H 'X-Team-Token: wrong' -H 'Content-Type: application/json' -d '{}'` | 401 |
+| `curl -s -o /dev/null -w '%{http_code}\n' -X POST "https://$DOMAIN/test/reset" -H 'X-Team-Token: wrong' -H 'Content-Type: application/json' -d '{"seats":100,"hold_seconds":300}'` | 401 |
+
+Затем в Chrome: выбрать место в 3D, забронировать, оплатить через тестовый сервис преподавателя и дождаться «ОПЛАЧЕНО». Адрес для webhook — `https://<домен>/webhooks/payment`.
+
+## Если контейнер остановили вручную
+
+`docker kill` считается ручной остановкой, поэтому `restart: unless-stopped` контейнер не поднимет. Запустите его командой `docker compose up -d api`. Пока единственный API остановлен, Nginx отвечает 502; интерфейс `/ui/` при этом открывается.
+
+Возвраты, которые отправлялись, но не подтверждены провайдером, видны запросом:
+
+```bash
+docker compose exec -T db psql -U tickets -d tickets -c "select id, booking_id, amount, refund_sent_at from payments where refund_required and status = 'succeeded' and refund_sent_at is not null"
+```
+
+Сервис продолжает их сверять, но повторно не отправляет. Если строка не исчезает, уточните платёж у провайдера. Не очищайте `refund_sent_at` вручную: возможен повторный возврат.
+
 ## Данные к моменту публичного деплоя
 
 | От кого получить | Что требуется |
 |---|---|
 | Преподаватель | Домен или поддомен из разрешённого списка, порядок регистрации адреса команды, TEAM_TOKEN для reset и платежей, PAYMENT_URL для Student 2. |
 | Владелец сервера | Адрес хоста, SSH-пользователь и согласованный способ доступа, каталог проекта, доступ к Docker Compose и возможность принимать TCP 80/443. |
+| Преподаватель (вопросы) | Безопасно ли повторить POST /refunds с тем же payment_id. Считаются ли ошибкой ответы 502, пока единственный API намеренно остановлен. |
 | Администратор DNS | Доступ к зоне либо контакт для установки A и, при рабочем IPv6, AAAA на адрес сервера. |
 | Ответственный за HTTPS | Контакт для регистрации ACME, имя сертификата, пути к live/archive, доступ для выпуска и настройки продления. |
 | Команда | Локально созданный серверный пароль PostgreSQL, соответствующий DATABASE_URL, доступ к закрытой резервной копии и выбранная ревизия для развёртывания. |

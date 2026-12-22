@@ -6,6 +6,7 @@ from sqlalchemy import RowMapping, case, delete, func, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.bookings.models import Booking
+from app.payments.models import Payment, PaymentAttempt, PaymentJob
 from app.seats.models import HallSettings, Seat
 
 
@@ -70,7 +71,8 @@ async def read_booking(session: AsyncSession, booking_id: UUID) -> RowMapping | 
 async def reset_hall(session: AsyncSession, seats: int, hold_seconds: int) -> None:
     async with session.begin():
         hall = await lock_hall(session, reset=True)
-        await session.execute(delete(Booking))
+        for model in (PaymentJob, PaymentAttempt, Payment, Booking):  # Children first: foreign keys.
+            await session.execute(delete(model))
         await session.execute(delete(Seat))
         await session.execute(insert(Seat).from_select(["id"], select(func.generate_series(1, seats))))
         hall.hold_seconds = hold_seconds

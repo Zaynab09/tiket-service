@@ -20,6 +20,7 @@ test('double click pays once; paid only after the server says so', async t => {
   assert.equal(ui.$('ticket').dataset.status, 'pending');
   assert.equal(ui.$('payment-state').dataset.state, 'pending');
   assert.match(ui.$('payment-state').textContent, /Ожидаем подтверждение оплаты/);
+  assert.doesNotMatch(ui.$('notice').textContent, /Выбери свободное место/);
   await advance(10000);
   assert.equal(ui.$('ticket').dataset.status, 'pending');
   booking().status = 'paid';

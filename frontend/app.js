@@ -428,7 +428,7 @@ export function startApp({
     $('new-selection').hidden = !booking || held;
 
     const text = [notice.text, connectionError].filter(Boolean).join(' ');
-    setText($('notice'), text || 'Выбери свободное место на схеме.');
+    setText($('notice'), text || (booking ? '' : 'Выбери свободное место на схеме.'));
     $('notice').className = 'notice ' + (connectionError ? 'error' : notice.type);
     renderTimer();
   }

@@ -23,16 +23,14 @@ def notify() -> None:
         _wake.set()
 
 
-async def charge(booking_id: UUID, api: PaymentClient) -> None:
+async def charge(booking_id: UUID, attempt_id: UUID, api: PaymentClient) -> None:
     try:
         payment = await api.create(booking_id)
     except NotCreated:
         async with sessions() as session:
-            await service.attempt_unresolved(session, booking_id, retry=True)
-    except Uncertain as error:
-        if error.answered:
-            async with sessions() as session:
-                await service.attempt_unresolved(session, booking_id, retry=False)
+            await service.cancel_unsent(session, booking_id, attempt_id)
+    except Uncertain:
+        log.warning("charge outcome unknown for booking %s; awaiting reconciliation", booking_id)
     else:
         async with sessions() as session:
             await service.record_payments(session, booking_id, [payment])
@@ -42,7 +40,7 @@ async def reconcile(booking_id: UUID, api: PaymentClient) -> None:
     listed = await api.list_payments(booking_id)
     if listed is not None:
         async with sessions() as session:
-            await service.record_listing(session, booking_id, listed)
+            await service.record_payments(session, booking_id, listed)
     async with sessions() as session:
         payment_id = await service.start_refund(session, booking_id, verified=listed is not None)
     if payment_id is not None and await api.refund(payment_id):
@@ -54,8 +52,11 @@ async def process(booking_id: UUID, api: PaymentClient) -> None:
     try:
         async with asyncio.timeout(JOB_TIMEOUT):
             async with sessions() as session:
-                charging = await service.start_attempt(session, booking_id)
-            await (charge if charging else reconcile)(booking_id, api)
+                attempt_id = await service.start_attempt(session, booking_id)
+            if attempt_id is None:
+                await reconcile(booking_id, api)
+            else:
+                await charge(booking_id, attempt_id, api)
             async with sessions() as session:
                 await service.finish_job(session, booking_id)
     except service.BookingNotFound:

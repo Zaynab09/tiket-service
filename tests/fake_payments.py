@@ -28,6 +28,8 @@ class FakePayments:
         self.before_result: Callable[[int], object] = lambda n: None  # may block the result
         self.create_delay = 0.0
         self.listing_fails = False
+        self.hide_payments = False
+        self.empty_reads: list[float] = []
 
     def of(self, order_id: str) -> list[dict]:
         with self.lock:
@@ -103,7 +105,13 @@ def running(fake: FakePayments) -> Iterator[str]:
                 self.reply(401, {})
             elif self.command == "GET":
                 order = parse_qs(url.query)["order_id"][0]
-                self.reply(*((500, {}) if fake.listing_fails else (200, fake.of(order))))
+                if fake.listing_fails:
+                    self.reply(500, {})
+                elif fake.hide_payments:
+                    fake.empty_reads.append(time.monotonic())
+                    self.reply(200, [])
+                else:
+                    self.reply(200, fake.of(order))
             elif url.path == "/payments":
                 self.reply(*fake.create(body["order_id"], body["amount"]))
             else:

@@ -1,0 +1,24 @@
+# Запуск на своём компьютере без сервера преподавателя: оплата учебная.
+services:
+  db:
+    restart: unless-stopped
+  api:
+    restart: unless-stopped
+  nginx:
+    restart: unless-stopped
+  fakepay:
+    image: python:3.12-slim
+    restart: unless-stopped
+    environment:
+      TEAM_TOKEN: ${TEAM_TOKEN:?set TEAM_TOKEN in .env}
+      PYTHONUNBUFFERED: "1"
+    command: ["python", "/app/fake_provider.py"]
+    volumes:
+      - ./local/fake_provider.py:/app/fake_provider.py:ro
+      - fakepay:/data
+networks:
+  default:
+    ipam:
+      config: [{subnet: "${LOCAL_SUBNET:-10.214.5.0/28}"}]
+volumes:
+  fakepay:

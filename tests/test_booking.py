@@ -47,7 +47,7 @@ def test_env() -> Iterator[dict[str, str]]:
 def server(env: dict[str, str], listener: socket.socket) -> Iterator[None]:
     proc = subprocess.Popen(
         [sys.executable, "-m", "uvicorn", "app.main:app", "--fd", str(listener.fileno()),
-         "--no-access-log", "--backlog", "1024"],
+         "--no-access-log", "--backlog", "1024", "--timeout-keep-alive", "75"],
         env=env, pass_fds=(listener.fileno(),),
     )
     try:

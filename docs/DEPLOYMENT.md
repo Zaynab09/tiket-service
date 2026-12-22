@@ -39,6 +39,10 @@
 6. Проверьте `docker compose config -q`, выполните `docker compose up --build -d`, затем `docker compose exec -T nginx nginx -t`. Последующие запуски используют `docker compose up`. С внешнего клиента проверьте `curl -I "http://$DOMAIN/seats"` (308) и `curl -fsS "https://$DOMAIN/seats"` (список мест с проверкой сертификата). Postgres остаётся внутри сети Compose, Nginx передаёт URI и тело запроса API.
 7. Проверьте таймер продления Certbot на сервере и `certbot renew --dry-run`. После успешного продления deploy-hook должен из каталога проекта выполнить `docker compose exec -T nginx nginx -t`, затем `docker compose exec -T nginx nginx -s reload`. Выполняйте hook от отдельной согласованной учётной записи с доступом к Docker. После настройки проверьте hook и срок сертификата с внешнего клиента.
 
+## Интерфейс
+
+Compose собирает образ nginx из frontend/ (на сервере нужен доступ к Docker Hub и npm registry) и отдаёт интерфейс по адресу `https://<домен>/ui/`. Остальные пути, включая /webhooks/payment, по-прежнему передаются API. compose.https.yml заменяет локальный порт на 80 и 443 тегом `!override`, для него нужен Compose 2.24.4 или новее.
+
 ## Обновление и сохранность данных
 
 Перед миграцией на сервере создайте резервную копию в закрытом каталоге командой `docker compose exec -T db pg_dump -U tickets -Fc tickets > tickets.dump`. Проверяйте восстановление в отдельной тестовой базе. При обычном обновлении сохраните .env и имя Compose-проекта, выполните `docker compose up --build -d`, проверьте версию миграции и GET /seats. Ключ --volumes у команды down удаляет данные проекта. Проверочный сценарий оставляет свой том и контейнеры на месте.

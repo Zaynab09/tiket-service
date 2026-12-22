@@ -42,8 +42,17 @@ async def reconcile(booking_id: UUID, api: PaymentClient) -> None:
         async with sessions() as session:
             await service.record_payments(session, booking_id, listed)
     async with sessions() as session:
-        payment_id = await service.start_refund(session, booking_id, verified=listed is not None)
-    if payment_id is not None and await api.refund(payment_id):
+        payment_id = await service.start_refund(session, booking_id)
+    if payment_id is None:
+        return
+    try:
+        confirmed = await api.refund(payment_id)
+    except NotCreated:
+        async with sessions() as session:
+            await service.release_unsent_refund(session, booking_id, payment_id)
+        # Leave the job lease in place to back off after a pre-dispatch failure.
+        raise
+    if confirmed:
         async with sessions() as session:
             await service.record_refund(session, booking_id, payment_id)
 

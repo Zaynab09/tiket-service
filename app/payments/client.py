@@ -93,6 +93,8 @@ class PaymentClient:
     async def refund(self, payment_id: str) -> bool:
         try:
             response = await self._call("POST", "/refunds", json={"payment_id": payment_id})
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+            raise NotCreated from None
         except (httpx.HTTPError, TimeoutError):
             return False
-        return response.is_success
+        return response.status_code == 201

@@ -161,19 +161,28 @@ async def cancel_unsent(session: AsyncSession, booking_id: UUID, attempt_id: UUI
         ).values(state="cancelled"))
 
 
-async def start_refund(session: AsyncSession, booking_id: UUID, *, verified: bool) -> str | None:
-    """Pick a payment to refund. A repeated request needs a fresh provider listing first."""
+async def start_refund(session: AsyncSession, booking_id: UUID) -> str | None:
+    """Reserve one unsent refund under the seat lock before making the network call."""
     async with session.begin():
         _, now = await lock_booking(session, booking_id)
-        query = select(Payment).where(Payment.booking_id == booking_id, Payment.refund_required,
-                                      Payment.status == "succeeded")
-        if not verified:
-            query = query.where(Payment.refund_sent_at.is_(None))
-        payment = await session.scalar(query.order_by(Payment.refund_sent_at.nulls_first()).limit(1))
+        payment = await session.scalar(select(Payment).where(
+            Payment.booking_id == booking_id, Payment.refund_required,
+            Payment.status == "succeeded", Payment.refund_sent_at.is_(None),
+        ).order_by(Payment.id).limit(1))
         if payment is None:
             return None
         payment.refund_sent_at = now
         return payment.id
+
+
+async def release_unsent_refund(session: AsyncSession, booking_id: UUID, payment_id: str) -> None:
+    """Only the sender that could not dispatch its POST may release the reservation."""
+    async with session.begin():
+        await lock_booking(session, booking_id)
+        await session.execute(update(Payment).where(
+            Payment.booking_id == booking_id, Payment.id == payment_id,
+            Payment.status == "succeeded", Payment.refund_required,
+        ).values(refund_sent_at=None))
 
 
 async def record_refund(session: AsyncSession, booking_id: UUID, payment_id: str) -> None:

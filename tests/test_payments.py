@@ -136,7 +136,7 @@ def test_late_money_is_refunded_without_touching_new_booking(api, fake, test_env
     assert reset_hold == [(1,)]
     second = book(api, 1)
     # The first refund answer is lost and the next one is an error: money still returns once.
-    fake.on_refund = lambda n: ("drop_after", "500")[n] if n < 2 else "ok"
+    fake.on_refund = lambda n: ("drop_after", "500_after")[n] if n < 2 else "ok"
     for payment in list(fake.payments):
         fake.settle(payment, "succeeded", times=2)
     wait(lambda: status(api, rebooked) == status(api, free) == "refunded")
@@ -220,7 +220,7 @@ def test_kill_during_charge_and_refund(fake, test_env) -> None:
         assert sql(test_env, "SELECT state FROM payment_attempts") == [("sending",)]
         fake.payments[0]["status"] = "succeeded"
         recover()
-        fake.on_refund = lambda n: "500"
+        fake.on_refund = lambda n: "500_after"
         with server(test_env, listener), httpx.Client(base_url=url, trust_env=False) as api:
             wait(lambda: status(api, booking) == "paid")
             fake.settle(fake.add(booking, "processing"), "succeeded")
@@ -238,7 +238,7 @@ def test_money_matches_after_chaotic_load(api, fake, test_env) -> None:
     reset(api, test_env, 100, seconds=300)
     late = threading.Event()
     fake.on_create = lambda n: ("ok", "ok", "500_after", "drop_after", "400")[n % 5]
-    fake.on_refund = lambda n: ("ok", "500", "drop_after")[n % 3]
+    fake.on_refund = lambda n: ("ok", "500_after", "drop_after")[n % 3]
     fake.outcome = lambda n: "failed" if n % 7 == 0 else "succeeded"
     fake.webhooks = lambda n: n % 4  # From lost to delivered three times.
     fake.before_result = lambda n: late.wait() if n % 3 == 0 else None
@@ -363,3 +363,121 @@ def test_upgrade_preserves_ambiguous_old_attempts(test_env) -> None:
                          "ON a.booking_id=b.id ORDER BY b.seat_id") == [
         ("sending",), ("sending",), ("failed",), ("queued",)
     ]
+
+
+def test_lost_refund_response_empty_then_stale_listing_after_crash(fake, test_env) -> None:
+    fake.hide_payments = True
+    fake.on_refund = lambda _: "drop_after"
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        url = fake.callback = f"http://127.0.0.1:{listener.getsockname()[1]}"
+        with server(test_env, listener), httpx.Client(base_url=url) as api:
+            booking = book(api)
+            payment = fake.add(booking, "processing")
+            sql(test_env, f"UPDATE bookings SET expires_at=now() WHERE id='{booking}'")
+            fake.settle(payment, "succeeded")
+            wait(lambda: len(fake.refunds) == 1)
+            assert statuses(fake, booking) == ["refunded"]
+        # Simulate expiry of a crashed worker's lease, even after a day of waiting.
+        sql(test_env, "UPDATE payment_jobs SET leased_until=NULL, next_run_at=now(), "
+                      "active_at=now()-interval '2 days'")
+        sql(test_env, "UPDATE payments SET refund_sent_at=now()-interval '2 days'")
+        reads = len(fake.empty_reads)
+        with server(test_env, listener), httpx.Client(base_url=url) as api:
+            wait(lambda: len(fake.empty_reads) > reads)
+            assert status(api, booking) == "expired"
+            fake.stale_refunds = True
+            fake.hide_payments = False
+            sql(test_env, "UPDATE payment_jobs SET next_run_at=now()")
+            wait(lambda: fake.stale_reads > 0, seconds=35)
+            assert status(api, booking) == "expired"
+            fake.stale_refunds = False
+            sql(test_env, "UPDATE payment_jobs SET next_run_at=now()")
+            wait(lambda: status(api, booking) == "refunded", seconds=35)
+        assert fake.refunds == [payment["payment_id"]]
+        assert fake.excess_refunds == []
+
+
+def test_concurrent_refund_claims_share_one_dispatch_right(client, test_env) -> None:
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+    from uuid import UUID
+    from app.payments.service import start_refund
+
+    booking = UUID(book(client))
+    sql(test_env, f"INSERT INTO payments(id, booking_id, amount, status, credited, refund_required) "
+                  f"VALUES ('p-one', '{booking}', 100, 'succeeded', false, true)")
+
+    async def race() -> list[str | None]:
+        engine = create_async_engine(test_env["DATABASE_URL"])
+        session_factory = async_sessionmaker(engine, expire_on_commit=False)
+
+        async def claim() -> str | None:
+            async with session_factory() as session:
+                return await start_refund(session, booking)
+
+        try:
+            return await asyncio.gather(*(claim() for _ in range(30)))
+        finally:
+            await engine.dispose()
+
+    assert Counter(asyncio.run(race())) == {"p-one": 1, None: 29}
+
+
+@pytest.mark.parametrize("reply", ["500", "202"])
+def test_ambiguous_refund_error_waits_for_authenticated_confirmation(api, fake, test_env, reply) -> None:
+    booking = book(api)
+    sql(test_env, f"UPDATE bookings SET expires_at=now() WHERE id='{booking}'")
+    payment = fake.add(booking, "processing")
+    fake.on_refund = lambda _: reply
+    fake.hide_payments = True
+    fake.settle(payment, "succeeded")
+    wait(lambda: fake.refunds)
+    reads = len(fake.empty_reads)
+    wait(lambda: len(fake.empty_reads) > reads)
+    assert fake.refunds == [payment["payment_id"]]
+    assert status(api, booking) == "expired"
+    fake.settle(payment, "refunded", times=2)
+    assert status(api, booking) == "refunded"
+    assert fake.refunds == [payment["payment_id"]]
+
+
+def test_refund_retry_only_after_proven_connection_failure(client, test_env, monkeypatch) -> None:
+    from uuid import UUID
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+    from app.payments.client import NotCreated, PaymentClient
+    from app.workers import payments as worker
+
+    booking = UUID(book(client))
+    sql(test_env, f"INSERT INTO payments(id,booking_id,amount,status,credited,refund_required) "
+                  f"VALUES ('p-unsent','{booking}',100,'succeeded',false,true)")
+
+    async def exercise() -> None:
+        engine = create_async_engine(test_env["DATABASE_URL"])
+        monkeypatch.setattr(worker, "sessions", async_sessionmaker(engine, expire_on_commit=False))
+        provider = PaymentClient("http://localhost", test_env["TEAM_TOKEN"])
+        delivered = []
+        disconnected = True
+
+        async def request(method, path, **kwargs):
+            nonlocal disconnected
+            if method == "GET":
+                return httpx.Response(200, json=[])
+            if disconnected:
+                disconnected = False
+                raise httpx.ConnectError("connection refused before dispatch")
+            delivered.append(kwargs["json"])
+            return httpx.Response(201)
+
+        monkeypatch.setattr(provider.http, "request", request)
+        try:
+            with pytest.raises(NotCreated):
+                await worker.reconcile(booking, provider)
+            await worker.reconcile(booking, provider)
+            await worker.reconcile(booking, provider)
+            assert delivered == [{"payment_id": "p-unsent"}]
+        finally:
+            await provider.close()
+            await engine.dispose()
+
+    asyncio.run(exercise())
+    assert sql(test_env, "SELECT status FROM payments") == [("refunded",)]

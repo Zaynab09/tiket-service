@@ -1,0 +1,11 @@
+node_modules
+dist
+tests
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+Dockerfile
+.dockerignore
+README.md
+*.log

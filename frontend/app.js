@@ -1,82 +1,523 @@
-'use strict';
-const cfg = window.LUMINA_CONFIG || {};
-const params = new URLSearchParams(location.search);
-const mode = params.get('mode') === 'api' ? 'api' : params.get('mode') === 'demo' ? 'demo' : (cfg.mode === 'api' ? 'api' : 'demo');
-const demo = mode === 'demo';
-const base = String(cfg.apiBase || '').replace(/\/$/, '');
-const $ = id => document.getElementById(id);
-let seats = [], selected = null, booking = null, busy = false, online = false, paymentPending = false, refreshing = false, requestVersion = 0;
-let message = '', messageType = '';
-const storage = {get(k){try{return localStorage.getItem(k)}catch{return null}},set(k,v){try{localStorage.setItem(k,v)}catch{}},remove(k){try{localStorage.removeItem(k)}catch{}}};
-const key = 'lumina:' + mode + ':' + base + ':booking';
-let savedId = storage.get(key);
-let mockBookings = {};
-try{mockBookings = JSON.parse(storage.get('lumina:demo:bookings') || '{}') || {}}catch{}
-const mockSave = () => storage.set('lumina:demo:bookings', JSON.stringify(mockBookings));
-function expireMock(){let changed=false;for(const b of Object.values(mockBookings)){if(b.status==='held'&&Date.parse(b.expires_at)<=Date.now()){b.status='expired';changed=true}}if(changed)mockSave()}
-function makeId(){if(globalThis.crypto?.randomUUID)return crypto.randomUUID();return 'demo-'+Date.now()+'-'+Math.random().toString(36).slice(2)}
-async function mockRequest(path, method){
- expireMock();
- if(path==='/seats')return Array.from({length:100},(_,i)=>{const id=i+1;const b=Object.values(mockBookings).find(b=>b.seat_id===id&&['held','paid'].includes(b.status));return {id,status:b?.status==='paid'?'sold':b?'held':'free'}});
- if(path==='/bookings'&&method==='POST')throw new Error('Invalid demo call');
- const m=path.match(/^\/bookings\/([^/]+)(\/pay)?$/);
- if(m){const b=mockBookings[m[1]];if(!b)throw Object.assign(new Error('Бронь не найдена'),{status:404});if(m[2])throw new Error('Реальная оплата доступна после интеграции с Student 2.');return {...b}}
- throw new Error('Неизвестный маршрут');
-}
-async function request(path, method='GET', body){
- if(demo){if(path==='/bookings'&&method==='POST'){expireMock();const id=Number(body.seat_id);if(!Number.isInteger(id)||id<1||id>100)throw Object.assign(new Error('Место не найдено'),{status:404});if(Object.values(mockBookings).some(b=>b.seat_id===id&&['held','paid'].includes(b.status)))throw Object.assign(new Error('Место уже занято'),{status:409});const b={id:makeId(),seat_id:id,status:'held',expires_at:new Date(Date.now()+Number(cfg.holdSeconds||300)*1000).toISOString()};mockBookings[b.id]=b;mockSave();return {...b}}return mockRequest(path,method)}
- const controller=new AbortController();const timeout=setTimeout(()=>controller.abort(),30000);
- try{const res=await fetch(base+path,{method,headers:body?{'Content-Type':'application/json'}:undefined,body:body?JSON.stringify(body):undefined,signal:controller.signal,cache:'no-store'});let data;try{data=await res.json()}catch{}
- if(!res.ok){const label={404:'Ресурс не найден или маршрут ещё не реализован',409:'Место занято либо бронь недоступна',401:'Доступ запрещён',503:'Сервис временно недоступен'}[res.status]||('Ошибка сервера: '+res.status);throw Object.assign(new Error(label),{status:res.status})}return data
- }catch(e){if(e.name==='AbortError')throw new Error('Сервер не ответил за 30 секунд. Проверь статус брони.');throw e}finally{clearTimeout(timeout)}
-}
-function setNotice(t,type=''){message=t;messageType=type;renderSummary()}
-function chooseSeat(id){
- if(!online||busy||(booking&&booking.status==='held')||seats.find(s=>s.id===id)?.status!=='free')return;
- selected=id;if(booking){savedId=null;storage.remove(key)}booking=null;paymentPending=false;setNotice('Место '+id+' выбрано. Подтверди бронь.');renderSeats();
-}
-function snapshot(){return {seats,selected,booking,busy,online}}
-function renderSeats(){
- const grid=$('seats');const focused=document.activeElement?.dataset?.seat;grid.replaceChildren();
- for(const seat of seats){const button=document.createElement('button');button.type='button';button.className='seat '+seat.status;button.dataset.seat=String(seat.id);button.textContent=seat.id;const mine=booking&&booking.seat_id===seat.id&&['held','paid'].includes(booking.status);if(mine)button.classList.add('mine');else if(seat.status==='free'&&selected===seat.id)button.classList.add('selected');button.disabled=!online||busy||Boolean(booking&&booking.status==='held')||seat.status!=='free';button.setAttribute('aria-label','Место '+seat.id+', '+({free:'свободно',held:'забронировано',sold:'продано'}[seat.status]||'недоступно'));button.setAttribute('aria-pressed',String(selected===seat.id));button.addEventListener('click',()=>chooseSeat(seat.id));grid.append(button)}
- for(const s of ['free','held','sold'])$(s+'-count').textContent=seats.filter(x=>x.status===s).length;
- window.LuminaTheatre?.update(snapshot());
- if(focused)grid.querySelector('[data-seat="'+CSS.escape(focused)+'"]')?.focus({preventScroll:true});
-}
-function renderSummary(){
- const status=booking?.status, active=status==='held', finished=Boolean(booking&&!active);
- $('seat-number').textContent=booking?.seat_id??selected??'—';$('total').textContent=(selected!==null||booking?'100':'0')+' TJS';
- $('booking-details').hidden=!booking;$('booking-status').textContent=({held:paymentPending?'Ожидаем оплату':'Бронь активна',paid:'Оплачено',expired:'Бронь истекла',refunded:'Деньги возвращены'})[status]||'';
- $('booking-id').textContent=booking?(demo?'Демо ID: ':'ID: ')+booking.id:'';
- $('reserve').hidden=Boolean(booking);$('reserve').disabled=busy||!online||selected===null||seats.find(s=>s.id===selected)?.status!=='free';$('reserve').firstChild.textContent=busy&&!booking?'Бронируем… ':'Забронировать ';
- $('pay').hidden=!active;$('pay').disabled=busy||paymentPending||!online||demo||Date.parse(booking?.expires_at)<=Date.now();$('pay').firstChild.textContent=demo?'Оплата недоступна в демо ':paymentPending?'Обработка платежа… ':'Перейти к оплате ';
- $('new-selection').hidden=!finished;$('notice').textContent=message||'Выбери свободное место на схеме.';$('notice').className='notice '+messageType;
- updateTimer();
-}
-function updateTimer(){
- if(!booking)return;const active=booking.status==='held';const seconds=Math.max(0,Math.ceil((Date.parse(booking.expires_at)-Date.now())/1000));
- $('timer').textContent=active?String(Math.floor(seconds/60)).padStart(2,'0')+':'+String(seconds%60).padStart(2,'0'):booking.status==='paid'?'✓':'—';
- $('timer-bar').style.width=(active?Math.min(100,seconds/Number(cfg.holdSeconds||300)*100):0)+'%';
- if(active&&seconds===0){$('pay').disabled=true}
-}
-function connection(ok){online=ok;$('connection').className='connection '+(ok?'live':'offline');$('connection').innerHTML='<span></span> '+(demo?'Демо':ok?'API онлайн':'API недоступен')}
-async function refresh(){
- if(refreshing||busy)return;refreshing=true;const version=requestVersion;
- try{const data=await request('/seats');if(version!==requestVersion)return;if(!Array.isArray(data)||data.some(x=>!Number.isInteger(x.id)||!['free','held','sold'].includes(x.status)))throw new Error('API вернул неожиданный формат мест');seats=data;connection(true);
- if(savedId){try{const b=await request('/bookings/'+encodeURIComponent(savedId));if(version!==requestVersion)return;const old=booking?.status;booking=b;selected=b.seat_id;if(b.status!=='held')paymentPending=false;if(old!==b.status){const text={held:demo?'Демо-бронь активна.':'Бронь подтверждена сервером.',paid:'Оплата подтверждена сервером.',expired:'Время бронирования истекло. Выбери место заново.',refunded:'Деньги возвращены.'}[b.status];if(text){message=text;messageType=b.status==='paid'?'success':''}}}
- catch(e){if(e.status===404){storage.remove(key);savedId=null;booking=null;selected=null;paymentPending=false;message='Бронь больше не существует. Выбери новое место.';messageType=''}else throw e}}
- if(selected!==null&&!booking&&seats.find(s=>s.id===selected)?.status!=='free'){selected=null;message='Выбранное место больше не свободно.';messageType='error'}
- }catch(e){connection(false);message=demo?e.message:'Не удалось получить данные API. '+e.message;messageType='error'}
- finally{refreshing=false;renderSeats();renderSummary()}
-}
-$('reserve').addEventListener('click',async()=>{if(busy||selected===null||!online)return;busy=true;requestVersion++;renderSeats();renderSummary();try{booking=await request('/bookings','POST',{seat_id:selected});savedId=booking.id;storage.set(key,savedId);message=demo?'Демо-бронь создана. Реальные деньги не списываются.':'Место забронировано. Оплати до окончания таймера.';messageType='success'}catch(e){message=e.message;messageType='error';if(e.status===409)selected=null}finally{busy=false;renderSeats();renderSummary();await refresh()}});
-$('pay').addEventListener('click',async()=>{if(demo||!booking||busy||paymentPending||booking.status!=='held'||Date.parse(booking.expires_at)<=Date.now())return;busy=true;requestVersion++;renderSummary();try{booking=await request('/bookings/'+encodeURIComponent(booking.id)+'/pay','POST');paymentPending=booking.status==='held';if(paymentPending){const pendingId=booking.id;setTimeout(()=>{if(booking?.id===pendingId&&paymentPending){paymentPending=false;renderSummary()}},10000)}message=paymentPending?'Запрос оплаты принят. Проверяем статус брони.':'Статус оплаты обновлён.';messageType='success'}catch(e){message=e.message+(e.status===404?' — Возможно, Student 2 ещё не подключил оплату.':'');messageType='error'}finally{busy=false;renderSummary();await refresh()}});
-// The booking contract has no payment-status field. Permit an explicit retry after 10s;
-// the backend must implement idempotency per the specification, including processing requests.
+// Booking and payment flow. The server is the only source of booking and seat statuses.
+import { createApi } from './api.js';
+import { createDemoApi } from './demo-api.js';
 
-$('refresh').addEventListener('click',refresh);
-$('new-selection').addEventListener('click',()=>{if(booking?.status==='held')return;booking=null;selected=null;savedId=null;paymentPending=false;storage.remove(key);setNotice('Выбери свободное место на схеме.');renderSeats();void refresh()});
-$('mode-banner').textContent=demo?'Демонстрационный режим: данные хранятся в браузере. Реальные брони и платежи не создаются.':'Режим API: места и статус брони получаются из FastAPI. Оплата зависит от готовности платёжного модуля.';
-$('mode-switch').href=demo?'?mode=api':'?mode=demo';$('mode-switch').textContent=demo?'Подключить API':'Открыть демо';
-window.LuminaBooking={chooseSeat,snapshot};
-connection(false);renderSummary();void refresh();setInterval(refresh,3000);setInterval(updateTimer,1000);
+const PRICE = 100;
+const SEATS_INTERVAL = 3000;
+const PAYMENT_INTERVAL = 2000;
+const REFUND_INTERVAL = 5000;
+const REFUND_WATCH = 120000; // after expires_at
+const MAX_INTERVAL = 15000;
+const RETRY_AFTER = 30000;
+
+const SEAT_LABELS = { free: 'свободно', held: 'забронировано', sold: 'продано' };
+const TICKET_LABELS = {
+  none: 'МЕСТО НЕ ВЫБРАНО',
+  selected: 'МЕСТО ВЫБРАНО',
+  held: 'ЗАБРОНИРОВАНО',
+  pending: 'ОЖИДАЕТ ОПЛАТЫ',
+  paid: 'ОПЛАЧЕНО',
+  expired: 'БРОНЬ ИСТЕКЛА',
+  refunded: 'ДЕНЬГИ ВОЗВРАЩЕНЫ',
+};
+const BOOKING_LABELS = { held: 'Бронь активна', paid: 'Оплачено', expired: 'Бронь истекла', refunded: 'Деньги возвращены' };
+
+// The result of a request is unknown: the server may or may not have applied it.
+const isUnclear = error => error.kind !== 'http' || error.status >= 500 || error.status === 408;
+
+export function resolveMode(search, config) {
+  const requested = new URLSearchParams(search).get('mode');
+  if (requested === 'api' || requested === 'demo') return requested;
+  return config.mode === 'demo' ? 'demo' : 'api';
+}
+
+export function startApp({
+  window: win = globalThis.window,
+  document: doc = globalThis.document,
+  storage,
+  fetch,
+} = {}) {
+  const config = win.LUMINA_CONFIG || {};
+  const mode = resolveMode(win.location.search, config);
+  const demo = mode === 'demo';
+  const base = String(config.apiBase || '').replace(/\/+$/, '');
+  const holdSeconds = Number(config.holdSeconds) || 300;
+  let store = storage;
+  if (!store) {
+    try { store = win.localStorage; } catch { store = null; }
+  }
+  const api = demo ? createDemoApi({ storage: store, holdSeconds }) : createApi({ base, fetch });
+  const $ = id => doc.getElementById(id);
+  const serverNow = () => Date.now() + api.clockOffset;
+
+  // ---- State ----
+  const recordKey = 'lumina:' + mode + ':' + base + ':booking';
+  let record = readRecord(); // { id, holdMs, payment: null | { sentAt, state } }
+  let seats = [];
+  let selected = null;
+  let booking = null;
+  let busy = false;
+  let online = false;
+  let connectionError = '';
+  let notice = { text: record ? 'Восстанавливаем бронь…' : '', type: '' };
+  // Responses are applied only in the order their requests were started.
+  let seatsSent = 0, seatsApplied = 0, bookingSent = 0, bookingApplied = 0;
+  let timeKey = '';
+  let stopped = false;
+
+  function readRecord() {
+    let raw = null;
+    try { raw = store?.getItem(recordKey); } catch { /* storage is optional */ }
+    if (!raw) return null;
+    let saved;
+    try { saved = JSON.parse(raw); } catch { saved = { id: raw }; } // Older builds stored the bare id.
+    if (typeof saved?.id !== 'string') return null;
+    // A reload while POST /pay was in flight leaves the outcome unknown.
+    if (saved.payment?.state === 'sending') saved.payment.state = 'uncertain';
+    return saved;
+  }
+
+  function saveRecord() {
+    try {
+      if (record) store?.setItem(recordKey, JSON.stringify(record));
+      else store?.removeItem(recordKey);
+    } catch { /* storage is optional */ }
+  }
+
+  function forgetBooking() {
+    booking = null;
+    record = null;
+    saveRecord();
+    bookingApplied = ++bookingSent; // Drop responses still in flight.
+  }
+
+  const say = (text, type = '') => { notice = { text, type }; };
+  const restoring = () => Boolean(record && !booking);
+  const remainingMs = () => booking ? Date.parse(booking.expires_at) - serverNow() : 0;
+  const payment = () => record?.payment || null;
+  const awaitingRefund = () => booking?.status === 'expired' && Boolean(payment())
+    && serverNow() < Date.parse(booking.expires_at) + REFUND_WATCH;
+  const retryAllowed = () => booking?.status === 'held' && Boolean(payment())
+    && payment().state !== 'sending' && Date.now() - payment().sentAt >= RETRY_AFTER && remainingMs() > 0;
+  const seatStatus = id => seats.find(seat => seat.id === id)?.status;
+  const canSelect = () => online && !busy && !restoring() && booking?.status !== 'held';
+
+  // ---- Polling ----
+  const visible = () => doc.visibilityState !== 'hidden';
+
+  function createPoller(task, interval) {
+    let timer = null, generation = 0, failures = 0;
+    async function run() {
+      clearTimeout(timer);
+      if (stopped || !visible()) return;
+      const current = ++generation;
+      const ok = await task();
+      if (current !== generation || stopped) return; // A newer run owns the schedule.
+      failures = ok ? 0 : failures + 1;
+      schedule();
+    }
+    function schedule() {
+      clearTimeout(timer);
+      const delay = interval();
+      if (stopped || delay === null || !visible()) return;
+      timer = setTimeout(run, Math.min(delay * 2 ** failures, MAX_INTERVAL));
+    }
+    return { run, schedule, cancel: () => clearTimeout(timer) };
+  }
+
+  async function loadSeats() {
+    const sequence = ++seatsSent;
+    let data, failure;
+    try { data = await api.getSeats(); } catch (error) { failure = error; }
+    if (sequence <= seatsApplied) return !failure;
+    seatsApplied = sequence;
+    if (failure) {
+      online = false;
+      connectionError = 'Не удалось получить данные сервера. ' + failure.message;
+    } else {
+      seats = data;
+      online = true;
+      connectionError = '';
+      if (selected !== null && !booking && !busy && seatStatus(selected) !== 'free') {
+        selected = null;
+        say('Выбранное место больше не свободно.', 'error');
+      }
+    }
+    render();
+    return !failure;
+  }
+
+  async function loadBooking() {
+    const id = record?.id;
+    if (!id) return true;
+    const sequence = ++bookingSent;
+    let data, failure;
+    try { data = await api.getBooking(id); } catch (error) { failure = error; }
+    if (sequence <= bookingApplied || record?.id !== id) return !failure;
+    bookingApplied = sequence;
+    if (failure?.status === 404) {
+      forgetBooking();
+      selected = null;
+      say('Бронь больше не существует. Выбери новое место.');
+    } else if (failure) {
+      if (restoring()) say('Не удалось восстановить бронь. Повторим проверку. ' + failure.message, 'error');
+    } else {
+      applyBooking(data);
+    }
+    render();
+    return !failure || failure.status === 404;
+  }
+
+  function applyBooking(next) {
+    const previous = booking?.status;
+    booking = next;
+    selected = next.status === 'held' || next.status === 'paid' ? next.seat_id : null; // a released seat is not a choice
+    if ((next.status === 'paid' || next.status === 'refunded') && record.payment) {
+      record.payment = null;
+      saveRecord();
+    }
+    if (previous === next.status) return;
+    if (next.status === 'held') say(demo ? 'Демо-бронь активна.' : 'Бронь подтверждена сервером.');
+    if (next.status === 'paid') say('Оплата подтверждена сервером.', 'success');
+    if (next.status === 'refunded') say('Деньги возвращены.');
+    if (next.status === 'expired') {
+      say(record.payment
+        ? 'Бронь истекла. Если деньги списаны поздно, сервер их вернёт.'
+        : 'Время бронирования истекло. Выбери место заново.', 'error');
+    }
+    if (previous) void seatsPoller.run();
+  }
+
+  const seatsPoller = createPoller(loadSeats, () => SEATS_INTERVAL);
+  const bookingPoller = createPoller(loadBooking, () => {
+    if (!record) return null;
+    if (!booking) return SEATS_INTERVAL;
+    if (booking.status === 'held') return payment() || remainingMs() <= 0 ? PAYMENT_INTERVAL : SEATS_INTERVAL;
+    return awaitingRefund() ? REFUND_INTERVAL : null;
+  });
+
+  // ---- User actions ----
+  function chooseSeat(id) {
+    if (!canSelect() || seatStatus(id) !== 'free') return;
+    if (booking) forgetBooking();
+    selected = id;
+    say('Место ' + id + ' выбрано. Подтверди бронь.');
+    render();
+  }
+
+  async function reserve() {
+    if (busy || booking || restoring() || selected === null || !online) return;
+    busy = true;
+    const seatId = selected;
+    seatsApplied = ++seatsSent; // Seat lists requested before this booking are outdated.
+    say('');
+    render();
+    try {
+      const created = await api.createBooking(seatId);
+      const holdMs = Date.parse(created.expires_at) - serverNow();
+      record = { id: created.id, holdMs: holdMs > 0 ? holdMs : holdSeconds * 1000, payment: null };
+      saveRecord();
+      booking = created;
+      selected = created.seat_id;
+      bookingApplied = ++bookingSent;
+      say(demo ? 'Демо-бронь создана. Реальные деньги не списываются.'
+        : 'Место забронировано. Оплати до окончания таймера.', 'success');
+    } catch (error) {
+      selected = null;
+      if (isUnclear(error)) {
+        // Never repeat the POST: it may already hold the seat.
+        say('Результат бронирования неизвестен. Место могло удержаться за тобой до истечения срока брони. '
+          + 'Проверь схему зала. ' + error.message, 'error');
+      } else {
+        say(error.message + ' Выбери другое место.', 'error');
+      }
+    } finally {
+      busy = false;
+      render();
+      bookingPoller.schedule();
+      await seatsPoller.run();
+    }
+  }
+
+  async function sendPayment() {
+    const id = booking.id;
+    const previous = record.payment;
+    const sequence = ++bookingSent;
+    busy = true;
+    record.payment = { sentAt: Date.now(), state: 'sending' };
+    saveRecord(); // Saved before sending, so a reload cannot lose the fact.
+    say('');
+    render();
+    // False once the booking was replaced or the server already reported a final status.
+    const stillWaiting = () => record?.id === id && booking.status === 'held';
+    const restore = () => {
+      if (record?.id !== id) return;
+      record.payment = previous;
+      saveRecord();
+    };
+    try {
+      const result = await api.pay(id);
+      if (stillWaiting() && sequence > bookingApplied) {
+        bookingApplied = sequence;
+        record.payment.state = 'pending';
+        saveRecord();
+        applyBooking(result);
+      }
+    } catch (error) {
+      if (!stillWaiting()) return;
+      if (isUnclear(error)) {
+        record.payment.state = 'uncertain';
+        saveRecord();
+        say('Результат неизвестен, проверяем. ' + error.message, 'error');
+      } else if (error.status === 404) {
+        restore();
+        await explainMissingPayment(id);
+      } else {
+        restore();
+        say(error.message, 'error');
+        if (error.status === 409) await loadBooking();
+      }
+    } finally {
+      if (record?.id === id && record.payment?.state === 'sending') {
+        record.payment.state = 'pending';
+        saveRecord();
+      }
+      busy = false;
+      render();
+      await bookingPoller.run();
+    }
+  }
+
+  // 404 on /pay: either the booking is gone or this server has no payment route yet.
+  async function explainMissingPayment(id) {
+    try {
+      const current = await api.getBooking(id);
+      if (record?.id !== id) return;
+      bookingApplied = ++bookingSent;
+      applyBooking(current);
+      say('Оплата на сервере ещё не подключена. Бронь действует до окончания таймера.', 'error');
+    } catch (error) {
+      if (error.status !== 404) {
+        say('Не удалось отправить оплату и проверить бронь. ' + error.message, 'error');
+        return;
+      }
+      forgetBooking();
+      selected = null;
+      say('Бронь не найдена. Выбери место заново.', 'error');
+    }
+  }
+
+  const payable = () => !demo && !busy && online && booking?.status === 'held' && remainingMs() > 0;
+
+  function pay() {
+    if (payable() && !payment()) return sendPayment();
+  }
+
+  function retryPayment() {
+    if (payable() && retryAllowed()) return sendPayment();
+  }
+
+  function newSelection() {
+    if (busy || booking?.status === 'held') return;
+    forgetBooking();
+    selected = null;
+    say('');
+    render();
+    void seatsPoller.run();
+  }
+
+  function refresh() {
+    return Promise.all([seatsPoller.run(), bookingPoller.run()]);
+  }
+
+  // ---- Rendering ----
+  const setText = (element, text) => {
+    if (element.textContent !== text) element.textContent = text;
+  };
+  // Buttons keep their arrow <span>, so only the leading text node changes.
+  const setLabel = (button, text) => {
+    if (button.firstChild.textContent !== text) button.firstChild.textContent = text;
+  };
+  const seatButtons = new Map();
+  let seatLayout = '';
+
+  function renderSeats() {
+    const layout = seats.map(seat => seat.id).join(',');
+    if (layout !== seatLayout) {
+      seatLayout = layout;
+      seatButtons.clear();
+      $('seats').replaceChildren();
+      for (const { id } of seats) {
+        const button = doc.createElement('button');
+        button.type = 'button';
+        button.dataset.seat = String(id);
+        button.textContent = String(id);
+        button.addEventListener('click', () => chooseSeat(id));
+        seatButtons.set(id, { button, state: '' });
+        $('seats').append(button);
+      }
+    }
+    for (const seat of seats) {
+      const entry = seatButtons.get(seat.id);
+      const mine = booking?.seat_id === seat.id && ['held', 'paid'].includes(booking.status);
+      const chosen = !mine && selected === seat.id && seat.status === 'free';
+      const disabled = !canSelect() || seat.status !== 'free';
+      const state = [seat.status, mine, chosen, disabled].join();
+      if (entry.state === state) continue;
+      entry.state = state;
+      const { button } = entry;
+      button.className = 'seat ' + seat.status + (mine ? ' mine' : chosen ? ' selected' : '');
+      button.disabled = disabled;
+      button.setAttribute('aria-label', 'Место ' + seat.id + ', ' + (mine ? 'твоё' : SEAT_LABELS[seat.status]));
+      button.setAttribute('aria-pressed', String(mine || chosen));
+    }
+    for (const status of Object.keys(SEAT_LABELS)) {
+      setText($(status + '-count'), seats.length ? String(seats.filter(seat => seat.status === status).length) : '—');
+    }
+  }
+
+  function paymentView() {
+    const current = payment();
+    if (!current) return { state: 'idle', text: '' };
+    if (awaitingRefund()) {
+      return { state: 'pending', text: 'Проверяем платёж. Если деньги списаны поздно, сервер их вернёт.' };
+    }
+    if (booking?.status !== 'held') return { state: 'idle', text: '' };
+    const uncertain = current.state === 'uncertain';
+    let text = uncertain ? 'Результат неизвестен, проверяем'
+      : current.state === 'sending' ? 'Отправляем запрос оплаты…' : 'Ожидаем подтверждение оплаты';
+    if (retryAllowed()) {
+      text += '. Платёж мог не пройти. Повторный запрос безопасен: пока прежний платёж обрабатывается, '
+        + 'сервер не спишет деньги второй раз.';
+    }
+    return { state: uncertain ? 'uncertain' : 'pending', text };
+  }
+
+  function ticketStatus() {
+    if (!booking) return selected === null ? 'none' : 'selected';
+    return booking.status === 'held' && payment() ? 'pending' : booking.status;
+  }
+
+  function renderSummary() {
+    const status = booking?.status;
+    const held = status === 'held';
+    const expiring = held && remainingMs() <= 0;
+    const ticket = ticketStatus();
+    $('ticket').dataset.status = ticket;
+    setText($('ticket-status'), (demo ? 'ДЕМО · ' : '') + TICKET_LABELS[ticket]);
+    setText($('seat-number'), String(booking?.seat_id ?? selected ?? '—'));
+    setText($('total'), (booking || selected !== null ? PRICE : 0) + ' TJS');
+
+    $('booking-details').hidden = !booking;
+    setText($('booking-status'), expiring ? 'Проверяем статус брони' : BOOKING_LABELS[status] || '');
+    setText($('booking-id'), booking ? (demo ? 'Демо ID: ' : 'ID: ') + booking.id : '');
+
+    const view = paymentView();
+    $('payment-state').dataset.state = view.state;
+    $('payment-state').hidden = view.state === 'idle';
+    setText($('payment-state'), view.text);
+
+    $('reserve').hidden = Boolean(booking);
+    $('reserve').disabled = busy || !online || restoring() || selected === null || seatStatus(selected) !== 'free';
+    setLabel($('reserve'), busy && !booking ? 'Бронируем… ' : 'Забронировать ');
+    $('pay').hidden = !held;
+    $('pay').disabled = !payable() || Boolean(payment());
+    setLabel($('pay'), demo ? 'Оплата недоступна в демо ' : payment() ? 'Обработка платежа… ' : 'Перейти к оплате ');
+    $('pay-retry').hidden = !retryAllowed();
+    $('pay-retry').disabled = !payable();
+    $('new-selection').hidden = !booking || held;
+
+    const text = [notice.text, connectionError].filter(Boolean).join(' ');
+    setText($('notice'), text || 'Выбери свободное место на схеме.');
+    $('notice').className = 'notice ' + (connectionError ? 'error' : notice.type);
+    renderTimer();
+  }
+
+  function renderTimer() {
+    if (!booking) return;
+    const held = booking.status === 'held';
+    const seconds = Math.max(0, Math.ceil(remainingMs() / 1000));
+    const clock = String(Math.floor(seconds / 60)).padStart(2, '0') + ':' + String(seconds % 60).padStart(2, '0');
+    setText($('timer'), held ? clock : booking.status === 'paid' ? '✓' : '—');
+    const total = record?.holdMs || holdSeconds * 1000;
+    $('timer-bar').style.width = (held ? Math.min(100, Math.max(0, remainingMs() / total * 100)) : 0) + '%';
+  }
+
+  let connectionState = '';
+  function renderConnection() {
+    const state = demo ? 'demo' : online ? 'live' : 'offline';
+    if (state === connectionState) return;
+    connectionState = state;
+    $('connection').className = 'connection ' + state;
+    const label = { demo: ' Демо', live: ' API онлайн', offline: ' API недоступен' }[state];
+    $('connection').replaceChildren(doc.createElement('span'), doc.createTextNode(label));
+  }
+
+  function snapshot() {
+    return {
+      seats: seats.map(seat => ({ ...seat })),
+      selected,
+      booking: booking && { ...booking },
+      busy,
+      online,
+    };
+  }
+
+  function render() {
+    renderConnection();
+    renderSeats();
+    renderSummary();
+    try {
+      win.LuminaTheatre?.update(snapshot());
+    } catch (error) {
+      console.warn('3D update failed:', error);
+    }
+  }
+
+  // Time-driven changes: the countdown reaching zero and the retry button appearing.
+  function tick() {
+    const expiring = booking?.status === 'held' && remainingMs() <= 0;
+    const key = [expiring, retryAllowed(), awaitingRefund()].join();
+    if (key === timeKey) return renderTimer();
+    timeKey = key;
+    render();
+    if (expiring) void bookingPoller.run();
+  }
+
+  const onVisibility = () => {
+    if (visible()) void refresh();
+    else {
+      seatsPoller.cancel();
+      bookingPoller.cancel();
+    }
+  };
+
+  $('reserve').addEventListener('click', reserve);
+  $('pay').addEventListener('click', pay);
+  $('pay-retry').addEventListener('click', retryPayment);
+  $('new-selection').addEventListener('click', newSelection);
+  $('refresh').addEventListener('click', refresh);
+  doc.addEventListener('visibilitychange', onVisibility);
+
+  doc.body.dataset.mode = mode;
+  setText($('mode-banner'), demo
+    ? 'Демонстрационный режим: данные хранятся в браузере. Реальные брони и платежи не создаются.'
+    : 'Режим API: места и статусы броней получаются с сервера.');
+  $('mode-switch').href = demo ? '?mode=api' : '?mode=demo';
+  setText($('mode-switch'), demo ? 'Подключить API' : 'Открыть демо');
+
+  win.LuminaBooking = { chooseSeat, snapshot };
+  const ticker = setInterval(tick, 500);
+  render();
+  void refresh();
+
+  return {
+    stop() {
+      stopped = true;
+      clearInterval(ticker);
+      seatsPoller.cancel();
+      bookingPoller.cancel();
+      doc.removeEventListener('visibilitychange', onVisibility);
+    },
+  };
+}

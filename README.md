@@ -1,5 +1,49 @@
 # Ticket Service
 
+## Запуск всего проекта
+
+Нужны Docker с Compose (для HTTPS-варианта — версия 2.24.4 или новее). Node.js на хосте для этого не требуется: интерфейс собирается внутри образа.
+
+1. Скопируйте `.env.example` в `.env` (`cp .env.example .env`, в PowerShell — `Copy-Item .env.example .env`).
+2. Задайте `POSTGRES_PASSWORD` и `DATABASE_URL=postgresql+asyncpg://tickets:<пароль>@db:5432/tickets` с тем же паролем.
+3. Из корня проекта выполните `docker compose up --build`.
+
+| Адрес | Что там |
+|---|---|
+| http://localhost:8080/ui/ | интерфейс LUMINA (`/ui` перенаправляет сюда) |
+| http://localhost:8000/docs | Swagger API напрямую |
+| http://localhost:8080/docs | тот же Swagger через Nginx |
+
+Одной командой поднимаются PostgreSQL (`db`), FastAPI (`api`) и Nginx с собранным интерфейсом (`nginx`). Nginx отдаёт статику из `/ui/`, остальные запросы передаёт в `api`. Секреты из `.env` в контейнер `nginx` и в сборку интерфейса не передаются.
+
+Оплата: маршрут `POST /bookings/{id}/pay` реализует платёжный модуль Student 2. Пока его нет в вашей ветке, сервер отвечает 404, а интерфейс сообщает, что оплата ещё не подключена.
+
+**Демо-режим без сервера:** http://localhost:8080/ui/?mode=demo. Брони хранятся только в браузере (`localStorage`), оплата отключена, реальные данные не меняются. Вернуться: `?mode=api` или ссылка внизу страницы.
+
+### Если не запускается
+
+- **Порт 8080 или 8000 занят.** Добавьте в `.env`, например, `WEB_HOST_PORT=8081` и `API_HOST_PORT=8001`; адреса изменятся соответственно. Оба порта слушают только `127.0.0.1`.
+- **`all predefined address pools have been fully subnetted`.** У Docker кончились подсети: посмотрите `docker network ls` и удалите только свои ненужные сети (`docker network rm <имя>`), чужие не трогайте.
+- **Изменили файлы интерфейса** — пересоберите: `docker compose up --build`. **Изменили файлы в `nginx/`** — `docker compose restart nginx`.
+
+### Разработка интерфейса
+
+Нужен Node.js `^20.19.0` или `>=22.12.0` (для `npm test` — 22 или новее). Поднимите backend (`docker compose up --build api`), затем:
+
+```bash
+cd frontend
+npm ci
+npm run dev
+```
+
+Откройте http://127.0.0.1:5173. Vite передаёт `/seats` и `/bookings` на `http://127.0.0.1:8000`; другой адрес задаётся переменной `LUMINA_API_PROXY`. Подробнее — [frontend/README.md](frontend/README.md) и [объяснение интерфейса для защиты](docs/FRONTEND_GUIDE.md).
+
+### Тесты
+
+- Интерфейс: `cd frontend && npm test`, проверка сборки — `npm run build`.
+- Backend: раздел «Проверка инфраструктуры» ниже.
+- Контейнерная проверка с HTTPS и нагрузкой: `.venv/bin/python scripts/check_compose.py`.
+
 ## Запуск общей основы
 
 Скопируйте `.env.example` в `.env`. Задайте локальный пароль PostgreSQL и тот же пароль в
@@ -99,4 +143,4 @@ PAYMENT_URL и TEAM_TOKEN для них не нужны. Тестам с зап�
 
 Порядок запуска, проверка восстановления под нагрузкой, конфигурация Nginx и выпуск сертификата описаны в [инструкции развёртывания](docs/DEPLOYMENT.md). Команда локальной контейнерной проверки — `.venv/bin/python scripts/check_compose.py`.
 
-[Чек-лист сдачи Student 1](docs/STUDENT_1_CHECKLIST.md) · [Получение основы и контракт для Student 2](docs/STUDENT_2_HANDOFF.md) · [Подготовка к защите](docs/DEFENSE_STUDENT_1.md).
+[Чек-лист сдачи Student 1](docs/STUDENT_1_CHECKLIST.md) · [Получение основы и контракт для Student 2](docs/STUDENT_2_HANDOFF.md) · Подготовка к защите: [Student 1](docs/DEFENSE_STUDENT_1.md), [Student 2](docs/DEFENSE_STUDENT_2.md).

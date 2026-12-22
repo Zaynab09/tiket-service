@@ -21,8 +21,6 @@ class PaymentAttempt(Base):
     booking_id: Mapped[UUID] = mapped_column(ForeignKey("bookings.id"))
     # sending: the request may have reached the provider and its outcome is not known yet.
     state: Mapped[str]
-    # Until this moment an unanswered request may still turn into a charge.
-    abandon_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class Payment(Base):

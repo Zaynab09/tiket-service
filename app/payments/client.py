@@ -34,10 +34,6 @@ class NotCreated(Exception):
 class Uncertain(Exception):
     """The money may have been charged: only GET /payments can tell."""
 
-    def __init__(self, answered: bool) -> None:
-        self.answered = answered
-
-
 class PaymentClient:
     def __init__(self, url: str, token: str) -> None:
         self.http = httpx.AsyncClient(base_url=url, headers={"X-Team-Token": token},
@@ -68,16 +64,16 @@ class PaymentClient:
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
             raise NotCreated from None
         except (httpx.HTTPError, TimeoutError):
-            raise Uncertain(answered=False) from None
-        if response.is_success:
-            try:
-                return ProviderPayment.model_validate_json(response.content)
-            except ValidationError:
-                raise Uncertain(answered=False) from None
-        # 408 and 409 do not prove that no payment exists.
-        if response.is_client_error and response.status_code not in (408, 409):
-            raise NotCreated
-        raise Uncertain(answered=True)
+            raise Uncertain from None
+        if response.status_code != 201:
+            raise Uncertain
+        try:
+            payment = ProviderPayment.model_validate_json(response.content)
+        except ValidationError:
+            raise Uncertain from None
+        if payment.order_id not in (None, str(booking_id)):
+            raise Uncertain
+        return payment
 
     async def list_payments(self, booking_id: UUID) -> list[ProviderPayment] | None:
         """None means the state is unknown, which is different from an empty list."""

@@ -21,9 +21,6 @@ log = logging.getLogger("app.payments")
 RANK = {"processing": 0, "failed": 1, "succeeded": 2, "refunded": 3}
 OPEN_ATTEMPT = ("queued", "sending")
 LEASE = timedelta(seconds=30)
-# How long an empty provider list is not trusted after a request without a clear result.
-SILENT_GRACE = timedelta(seconds=20)
-ANSWERED_GRACE = timedelta(seconds=3)
 AUDIT_PERIOD = timedelta(days=1)
 
 
@@ -52,10 +49,15 @@ async def open_attempt(session: AsyncSession, booking_id: UUID) -> PaymentAttemp
         PaymentAttempt.booking_id == booking_id, PaymentAttempt.state.in_(OPEN_ATTEMPT)))
 
 
-async def has_live_payment(session: AsyncSession, booking_id: UUID) -> bool:
-    return await session.scalar(select(Payment.id).where(
+async def charge_blocked(session: AsyncSession, booking_id: UUID) -> bool:
+    # In revision 0003 a local 'failed' attempt could mean only that a timer expired.
+    legacy_unknown = select(PaymentAttempt.id).where(
+        PaymentAttempt.booking_id == booking_id, PaymentAttempt.state == "failed"
+    ).exists()
+    existing_charge = select(Payment.id).where(
         Payment.booking_id == booking_id,
-        Payment.status.in_(("processing", "succeeded"))).limit(1)) is not None
+        Payment.status != "failed").exists()
+    return bool(await session.scalar(select(or_(legacy_unknown, existing_charge))))
 
 
 async def schedule_now(session: AsyncSession, booking_id: UUID, now: datetime) -> None:
@@ -70,7 +72,7 @@ async def request_payment(session: AsyncSession, booking_id: UUID) -> Booking:
         booking, now = await lock_booking(session, booking_id)
         if booking.status != "held" or booking.expires_at <= now:
             raise BookingNotPayable
-        if await open_attempt(session, booking_id) or await has_live_payment(session, booking_id):
+        if await open_attempt(session, booking_id) or await charge_blocked(session, booking_id):
             return booking
         session.add(PaymentAttempt(booking_id=booking_id, state="queued"))
         await schedule_now(session, booking_id, now)
@@ -121,17 +123,6 @@ async def record_payments(session: AsyncSession, booking_id: UUID, seen: list[Pr
             await observe(session, booking, now, item)
 
 
-async def record_listing(session: AsyncSession, booking_id: UUID, seen: list[ProviderPayment]) -> None:
-    """Reconcile with the provider and give up on a request that left no payment there."""
-    async with session.begin():
-        booking, now = await lock_booking(session, booking_id)
-        for item in seen:
-            await observe(session, booking, now, item)
-        await session.execute(update(PaymentAttempt).where(
-            PaymentAttempt.booking_id == booking_id, PaymentAttempt.state == "sending",
-            PaymentAttempt.abandon_at <= now).values(state="failed"))
-
-
 async def claim_jobs(session: AsyncSession, limit: int) -> list[UUID]:
     async with session.begin():
         now = func.clock_timestamp()
@@ -146,33 +137,28 @@ async def claim_jobs(session: AsyncSession, limit: int) -> list[UUID]:
         return list(claimed)
 
 
-async def start_attempt(session: AsyncSession, booking_id: UUID) -> bool:
+async def start_attempt(session: AsyncSession, booking_id: UUID) -> UUID | None:
     """Commit 'sending' before the request, so after a crash we check instead of charging again."""
     async with session.begin():
         booking, now = await lock_booking(session, booking_id)
         attempt = await open_attempt(session, booking_id)
         if attempt is None or attempt.state != "queued":
-            return False
+            return None
         if (booking.status != "held" or booking.expires_at <= now
-                or await has_live_payment(session, booking_id)):
+                or await charge_blocked(session, booking_id)):
             attempt.state = "cancelled"
-            return False
+            return None
         attempt.state = "sending"
-        attempt.abandon_at = now + SILENT_GRACE
-        return True
+        return attempt.id
 
 
-async def attempt_unresolved(session: AsyncSession, booking_id: UUID, *, retry: bool) -> None:
-    """retry: nothing was created, queue again. Otherwise only reconciliation may decide."""
+async def cancel_unsent(session: AsyncSession, booking_id: UUID, attempt_id: UUID) -> None:
+    """Only a transport error before dispatch can safely release this exact attempt."""
     async with session.begin():
-        _, now = await lock_booking(session, booking_id)
-        attempt = await open_attempt(session, booking_id)
-        if attempt is None or attempt.state != "sending":
-            return
-        if retry:
-            attempt.state = "queued"
-        else:
-            attempt.abandon_at = now + ANSWERED_GRACE
+        await lock_booking(session, booking_id)
+        await session.execute(update(PaymentAttempt).where(
+            PaymentAttempt.id == attempt_id, PaymentAttempt.state == "sending"
+        ).values(state="cancelled"))
 
 
 async def start_refund(session: AsyncSession, booking_id: UUID, *, verified: bool) -> str | None:
@@ -207,7 +193,7 @@ async def finish_job(session: AsyncSession, booking_id: UUID) -> None:
         payments = list(await session.scalars(select(Payment).where(Payment.booking_id == booking_id)))
         refunds = [p for p in payments if p.refund_required and p.status == "succeeded"]
         age = now - job.active_at
-        fresh_attempt = attempt and attempt.state == "queued" and attempt.abandon_at is None
+        fresh_attempt = attempt and attempt.state == "queued"
         if fresh_attempt or any(p.refund_sent_at is None for p in refunds):
             delay = timedelta()
         elif attempt or refunds or any(p.status == "processing" for p in payments):

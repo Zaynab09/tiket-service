@@ -167,15 +167,16 @@ def test_lost_create_response_does_not_charge_twice(api, fake, failure) -> None:
     assert fake.creates == [booking]
 
 
-def test_rejected_request_is_repeated_and_empty_attempt_is_released(api, fake) -> None:
-    fake.on_create = lambda n: ("400", "500")[n] if n < 2 else "ok"
-    fake.outcome = lambda n: "succeeded"
+@pytest.mark.parametrize("failure", ["400", "500"])
+def test_empty_listing_does_not_release_uncertain_attempt(api, fake, test_env, failure) -> None:
+    fake.on_create = lambda n: failure
+    fake.hide_payments = True
     booking = book(api)
     assert pay(api, booking) == 202
-    wait(lambda: len(fake.creates) == 2)  # 400 created nothing, so the worker asked again.
-    # After 500 the provider list stays empty; then the buyer may start a new attempt.
-    wait(lambda: pay(api, booking) in (202, 409) and status(api, booking) == "paid")
-    assert len(fake.creates) == 3 and statuses(fake, booking) == ["succeeded"]
+    wait(lambda: len(fake.empty_reads) >= 2)
+    assert pay(api, booking) == 202
+    assert sql(test_env, "SELECT state FROM payment_attempts") == [("sending",)]
+    assert fake.creates == [booking]
 
 
 def test_duplicate_and_wrong_amount_are_refunded(api, fake) -> None:
@@ -279,3 +280,86 @@ def test_money_matches_after_chaotic_load(api, fake, test_env) -> None:
     assert final["paid"] and final["refunded"]
     assert set(fake.hook_statuses) == {200}
     assert fake.excess_refunds == []  # Money that has already returned is never asked for again.
+
+
+def test_lost_response_hidden_past_old_deadline_and_restart(fake, test_env) -> None:
+    fake.on_create = lambda n: "drop_after"
+    fake.hide_payments = True
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        url = fake.callback = f"http://127.0.0.1:{listener.getsockname()[1]}"
+        with server(test_env, listener), httpx.Client(base_url=url, trust_env=False) as api:
+            booking = book(api)
+            assert pay(api, booking) == 202
+            wait(lambda: fake.payments)
+            accepted = time.monotonic()
+            fake.settle(fake.payments[0], "succeeded", times=0)
+            wait(lambda: fake.empty_reads)
+        # SIGKILL has terminated the first API process. Only release the job lease.
+        sql(test_env, "UPDATE payment_jobs SET leased_until=NULL, next_run_at=now()")
+        with server(test_env, listener), httpx.Client(base_url=url, trust_env=False) as api:
+            wait(lambda: fake.empty_reads[-1] > accepted + 20, seconds=40)
+
+            async def buyers() -> list[int]:
+                async with httpx.AsyncClient(base_url=url, trust_env=False) as http:
+                    responses = await asyncio.gather(*[
+                        http.post(f"/bookings/{booking}/pay") for _ in range(50)
+                    ])
+                    return [response.status_code for response in responses]
+
+            assert asyncio.run(buyers()) == [202] * 50
+            assert sql(test_env, "SELECT state FROM payment_attempts") == [("sending",)]
+            fake.hide_payments = False
+            wait(lambda: status(api, booking) == "paid", seconds=30)
+            assert pay(api, booking) == 409
+    assert fake.creates == [booking] and fake.refunds == []
+
+
+def test_only_fresh_confirmed_failure_allows_next_charge(api, fake, test_env) -> None:
+    fake.on_create = lambda n: "drop_after"
+    fake.hide_payments = True
+    booking = book(api)
+    assert pay(api, booking) == 202
+    wait(lambda: fake.payments)
+    failed = fake.payments[0]
+    fake.settle(failed, "failed")
+    assert pay(api, booking) == 202
+    wait(lambda: len(fake.payments) == 2)
+    fake.settle(failed, "failed", times=3)  # Old failure must not release the newer attempt.
+    assert pay(api, booking) == 202
+    assert sql(test_env, "SELECT state FROM payment_attempts ORDER BY state") == [("sending",), ("sent",)]
+    fake.settle(fake.payments[1], "succeeded")
+    assert status(api, booking) == "paid"
+    assert fake.creates == [booking, booking]
+
+
+def test_legacy_timer_failure_does_not_authorize_new_charge(api, fake, test_env) -> None:
+    booking = book(api)
+    sql(test_env, f"INSERT INTO payment_attempts (id, booking_id, state) "
+                  f"VALUES ('{uuid4()}', '{booking}', 'failed')")
+    assert pay(api, booking) == 202
+    assert sql(test_env, "SELECT state FROM payment_attempts") == [("failed",)]
+    assert fake.creates == []
+
+
+def test_upgrade_preserves_ambiguous_old_attempts(test_env) -> None:
+    import subprocess
+    import sys
+
+    def migrate(direction: str, target: str) -> None:
+        subprocess.run([sys.executable, "-m", "alembic", direction, target],
+                       env=test_env, check=True)
+
+    migrate("downgrade", "0003_payments")
+    booking_ids = [uuid4() for _ in range(4)]
+    states = ["sending", "queued", "failed", "queued"]
+    for seat, (booking, state) in enumerate(zip(booking_ids, states), start=1):
+        sql(test_env, f"INSERT INTO bookings VALUES ('{booking}', {seat}, 'held', now() + interval '5 min')")
+        deadline = "NULL" if seat == 4 else "now() - interval '1 hour'"
+        sql(test_env, f"INSERT INTO payment_attempts(id,booking_id,state,abandon_at) "
+                      f"VALUES ('{uuid4()}', '{booking}', '{state}', {deadline})")
+    migrate("upgrade", "head")
+    assert sql(test_env, "SELECT a.state FROM payment_attempts a JOIN bookings b "
+                         "ON a.booking_id=b.id ORDER BY b.seat_id") == [
+        ("sending",), ("sending",), ("failed",), ("queued",)
+    ]

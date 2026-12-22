@@ -481,3 +481,28 @@ def test_refund_retry_only_after_proven_connection_failure(client, test_env, mon
 
     asyncio.run(exercise())
     assert sql(test_env, "SELECT status FROM payments") == [("refunded",)]
+
+
+@pytest.mark.parametrize("phase", ["connect", "pool"])
+def test_unreachable_provider_is_known_as_not_sent(phase) -> None:
+    """The connect and pool limits must fire before the total one, which means 'uncertain'."""
+    from app.payments.client import NotCreated, PaymentClient
+
+    class Unreachable(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            await asyncio.sleep(request.extensions["timeout"][phase])
+            raise httpx.ConnectTimeout("no route") if phase == "connect" else httpx.PoolTimeout("busy")
+
+    async def exercise() -> None:
+        provider = PaymentClient("http://provider.test", "token")
+        await provider.http.aclose()
+        provider.http = httpx.AsyncClient(base_url="http://provider.test", transport=Unreachable(),
+                                          timeout=provider.http.timeout)
+        try:
+            results = await asyncio.gather(provider.create(uuid4()), provider.refund("p-1"),
+                                           return_exceptions=True)
+        finally:
+            await provider.close()
+        assert [type(result) for result in results] == [NotCreated, NotCreated]
+
+    asyncio.run(exercise())

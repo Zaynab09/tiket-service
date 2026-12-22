@@ -12,6 +12,9 @@ from pydantic import AliasChoices, BaseModel, ConfigDict, Field, TypeAdapter, Va
 log = logging.getLogger("app.payments.client")
 PRICE = 100
 CALL_TIMEOUT = 8
+# Pool wait plus connect must end before CALL_TIMEOUT: otherwise a request that was never
+# sent looks uncertain, and its charge or refund is never sent again.
+CONNECT_TIMEOUT = 3
 
 PaymentId = Annotated[str, Field(min_length=1, max_length=200, pattern=r"^[^\x00-\x1f]+$")]
 Amount = Annotated[Decimal, Field(ge=0, max_digits=18, decimal_places=6)]
@@ -37,7 +40,8 @@ class Uncertain(Exception):
 class PaymentClient:
     def __init__(self, url: str, token: str) -> None:
         self.http = httpx.AsyncClient(base_url=url, headers={"X-Team-Token": token},
-                                      timeout=CALL_TIMEOUT)
+                                      timeout=httpx.Timeout(CALL_TIMEOUT, connect=CONNECT_TIMEOUT,
+                                                            pool=CONNECT_TIMEOUT))
 
     async def close(self) -> None:
         await self.http.aclose()

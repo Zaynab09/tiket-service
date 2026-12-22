@@ -4,11 +4,11 @@ services:
   api:
     restart: unless-stopped
   nginx:
-    image: nginx:stable-alpine
     restart: unless-stopped
     depends_on:
       - api
-    ports:
+    # Replaces the loopback HTTP port of the local setup.
+    ports: !override
       - "80:80"
       - "443:443"
     environment:

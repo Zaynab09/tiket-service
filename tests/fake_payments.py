@@ -29,6 +29,8 @@ class FakePayments:
         self.create_delay = 0.0
         self.listing_fails = False
         self.hide_payments = False
+        self.stale_refunds = False
+        self.stale_reads = 0
         self.empty_reads: list[float] = []
 
     def of(self, order_id: str) -> list[dict]:
@@ -73,14 +75,15 @@ class FakePayments:
             number = len(self.refunds)
             self.refunds.append(payment_id)
             action = self.on_refund(number)
-            if action == "500":
-                return 500, {}
+            if action in ("500", "202"):
+                return int(action), {}
             payment = next(p for p in self.payments if p["payment_id"] == payment_id)
             if payment["status"] != "succeeded":
                 self.excess_refunds.append(payment_id)
                 return 409, {}
             payment["status"] = "refunded"
-            return (0 if action == "drop_after" else 201), dict(payment)
+            code = {"ok": 201, "drop_after": 0, "500_after": 500}[action]
+            return code, dict(payment)
 
 
 @contextmanager
@@ -111,7 +114,13 @@ def running(fake: FakePayments) -> Iterator[str]:
                     fake.empty_reads.append(time.monotonic())
                     self.reply(200, [])
                 else:
-                    self.reply(200, fake.of(order))
+                    snapshot = fake.of(order)
+                    if fake.stale_refunds:
+                        for payment in snapshot:
+                            if payment["status"] == "refunded":
+                                payment["status"] = "succeeded"
+                                fake.stale_reads += 1
+                    self.reply(200, snapshot)
             elif url.path == "/payments":
                 self.reply(*fake.create(body["order_id"], body["amount"]))
             else:

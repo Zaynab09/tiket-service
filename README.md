@@ -44,6 +44,19 @@ npm run dev
 - Backend: раздел «Проверка инфраструктуры» ниже.
 - Контейнерная проверка с HTTPS и нагрузкой: `.venv/bin/python scripts/check_compose.py`.
 
+## Запуск без сервера преподавателя
+
+Весь сайт с учебной оплатой, настоящие деньги не списываются:
+
+```bash
+cp local/env.example .env
+docker compose up --build -d
+```
+
+В PowerShell первая команда — `Copy-Item local/env.example .env`. Если `.env` уже есть, сначала сохраните его копию.
+
+Сайт: http://localhost:8080/ui/, Swagger: http://localhost:8001/docs. Вместо платёжного сервиса работает `local/fake_provider.py`: через три секунды подтверждает оплату и отправляет webhook. На публичный сервер эту конфигурацию не ставьте.
+
 ## Запуск общей основы
 
 Скопируйте `.env.example` в `.env`. Задайте локальный пароль PostgreSQL и тот же пароль в

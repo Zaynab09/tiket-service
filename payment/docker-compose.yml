@@ -1,0 +1,32 @@
+# Отдельный запуск платёжной системы. Он создаёт сеть tiket-pay, поэтому идёт первым.
+name: tiket-pay
+services:
+  pay:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${PAY_HOST_PORT:-9000}:9000"
+    environment:
+      TEAM_TOKEN: ${TEAM_TOKEN:-local}
+      WEBHOOK_URL: ${WEBHOOK_URL:-http://tiket-api:8000/webhooks/payment}
+      SITE_URL: ${SITE_URL:-http://localhost:8080/ui/#checkout}
+      PAYMENT_TTL_SECONDS: ${PAYMENT_TTL_SECONDS:-900}
+      AUTO_CONFIRM_SECONDS: ${AUTO_CONFIRM_SECONDS:-}
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      - paydata:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9000/health', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      default:
+        aliases: [tiket-pay]
+networks:
+  default:
+    name: tiket-pay
+    ipam:
+      config: [{subnet: "${PAY_SUBNET:-10.214.5.16/28}"}]
+volumes:
+  paydata:

@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Журнал платежей — Tiket Pay</title>
+  <link rel="stylesheet" href="/static/checkout.css">
+</head>
+<body>
+  <header class="brand journal">Tiket Pay</header>
+
+  <main class="card journal">
+    <h1>Журнал платежей</h1>
+    <p>Учебный сервис, настоящих денег нет. <a class="link" href="/docs">Swagger</a></p>
+    <p id="error" class="error" role="alert"></p>
+    <p id="empty" class="notice" role="status" aria-live="polite">Загружаем платежи…</p>
+
+    <div id="table" class="table-wrap" role="region" aria-label="Список платежей" tabindex="0" hidden>
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Время</th>
+            <th scope="col">Платёж</th>
+            <th scope="col">Бронь</th>
+            <th scope="col">Сумма</th>
+            <th scope="col">Статус</th>
+            <th scope="col">Webhook</th>
+          </tr>
+        </thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+  </main>
+
+  <script type="module" src="/static/journal.js"></script>
+</body>
+</html>

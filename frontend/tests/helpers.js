@@ -125,9 +125,9 @@ export function fakeTime(t) {
   };
 }
 
-export async function launch(t, { server = fakeServer(), storage = fakeStorage(), config = {}, search = '', theatre } = {}) {
+export async function launch(t, { server = fakeServer(), storage = fakeStorage(), config = {}, search = '', theatre, open } = {}) {
   const document = fakeDocument();
-  const window = { LUMINA_CONFIG: { mode: 'api', apiBase: '', holdSeconds: 300, ...config }, location: { search }, LuminaTheatre: theatre };
+  const window = { LUMINA_CONFIG: { mode: 'api', apiBase: '', holdSeconds: 300, ...config }, location: { search }, LuminaTheatre: theatre, open };
   const app = startApp({ window, document, storage, fetch: server.fetch });
   t.after(() => app.stop());
   await flush();

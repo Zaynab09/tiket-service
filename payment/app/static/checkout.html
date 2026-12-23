@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Оплата — Tiket Pay</title>
+  <link rel="stylesheet" href="/static/checkout.css">
+</head>
+<body>
+  <header class="brand">Tiket Pay</header>
+
+  <main class="card">
+    <p class="warning">Это учебный сервис. Настоящих денег нет. Не вводите данные настоящей карты.</p>
+
+    <noscript><p>Для оплаты включите JavaScript.</p></noscript>
+    <p id="notice" class="notice" role="status" aria-live="polite">Готовим платёж…</p>
+
+    <dl id="details" class="details" hidden>
+      <div><dt>Сумма</dt><dd id="amount" class="amount"></dd></div>
+      <div><dt>Бронь</dt><dd id="order-id"></dd></div>
+      <div><dt>Платёж</dt><dd id="payment-id"></dd></div>
+    </dl>
+
+    <!-- Поля без name: браузер не отправит их даже без JavaScript -->
+    <form id="form" novalidate autocomplete="off" hidden>
+      <h1>Оплата картой</h1>
+      <div class="chips" role="group" aria-label="Тестовые карты">
+        <button type="button" class="chip" data-card="4242 4242 4242 4242">Карта: оплата пройдёт</button>
+        <button type="button" class="chip" data-card="4000 0000 0000 0002">Карта: банк откажет</button>
+      </div>
+
+      <label for="card">Номер карты</label>
+      <input id="card" inputmode="numeric" autocomplete="off" maxlength="23" aria-describedby="card-error">
+      <div class="row">
+        <div>
+          <label for="expiry">Срок (ММ/ГГ)</label>
+          <input id="expiry" inputmode="numeric" autocomplete="off" maxlength="5">
+        </div>
+        <div>
+          <label for="cvc">CVC</label>
+          <input id="cvc" inputmode="numeric" autocomplete="off" maxlength="3">
+        </div>
+      </div>
+      <p id="card-error" class="error" role="alert"></p>
+
+      <button id="pay" type="submit" class="primary">Оплатить</button>
+      <button id="cancel" type="button" class="secondary">Отменить</button>
+    </form>
+
+    <section id="result" class="result" hidden>
+      <h1 id="result-title" tabindex="-1"></h1>
+      <p id="result-text"></p>
+    </section>
+
+    <button id="back" type="button" class="primary" hidden>Вернуться на сайт</button>
+  </main>
+
+  <script type="module" src="/static/checkout.js"></script>
+</body>
+</html>

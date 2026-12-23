@@ -31,6 +31,16 @@ export function resolveMode(search, config) {
   return config.mode === 'demo' ? 'demo' : 'api';
 }
 
+// Only an http(s) page may receive the buyer: anything else (javascript:, a relative path) is ignored.
+function parseCheckoutUrl(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : '';
+  } catch {
+    return '';
+  }
+}
+
 export function startApp({
   window: win = globalThis.window,
   document: doc = globalThis.document,
@@ -42,6 +52,8 @@ export function startApp({
   const demo = mode === 'demo';
   const base = String(config.apiBase || '').replace(/\/+$/, '');
   const holdSeconds = Number(config.holdSeconds) || 300;
+  // Empty means the payment provider has no page of its own.
+  const checkoutUrl = demo ? '' : parseCheckoutUrl(config.checkoutUrl);
   let store = storage;
   if (!store) {
     try { store = win.localStorage; } catch { store = null; }
@@ -196,6 +208,31 @@ export function startApp({
     return awaitingRefund() ? REFUND_INTERVAL : null;
   });
 
+  // ---- Payment page ----
+  const checkoutPage = id => {
+    const url = new URL(checkoutUrl);
+    url.searchParams.set('order_id', id);
+    return url.href;
+  };
+
+  // Must run inside the click, before any await, or the popup blocker stops it.
+  // The tab only helps: payment has to work when it is blocked or already closed.
+  function openTab() {
+    if (!checkoutUrl) return null;
+    let tab = null;
+    try { tab = win.open('', '_blank'); } catch { /* blocked */ }
+    try { if (tab) tab.opener = null; } catch { /* not essential */ }
+    return tab;
+  }
+
+  function showPaymentPage(tab, id) {
+    try { tab?.location.replace(checkoutPage(id)); } catch { /* the link stays on the page */ }
+  }
+
+  function closeTab(tab) {
+    try { tab?.close(); } catch { /* already gone */ }
+  }
+
   // ---- User actions ----
   function chooseSeat(id) {
     if (!canSelect() || seatStatus(id) !== 'free') return;
@@ -243,6 +280,7 @@ export function startApp({
     const id = booking.id;
     const previous = record.payment;
     const sequence = ++bookingSent;
+    const tab = openTab();
     busy = true;
     record.payment = { sentAt: Date.now(), state: 'sending' };
     saveRecord(); // Saved before sending, so a reload cannot lose the fact.
@@ -257,6 +295,7 @@ export function startApp({
     };
     try {
       const result = await api.pay(id);
+      showPaymentPage(tab, id);
       if (stillWaiting() && sequence > bookingApplied) {
         bookingApplied = sequence;
         record.payment.state = 'pending';
@@ -264,6 +303,9 @@ export function startApp({
         applyBooking(result);
       }
     } catch (error) {
+      // An unclear payment may exist, and the payment page waits for it.
+      if (isUnclear(error)) showPaymentPage(tab, id);
+      else closeTab(tab);
       if (!stillWaiting()) return;
       if (isUnclear(error)) {
         record.payment.state = 'uncertain';
@@ -385,10 +427,13 @@ export function startApp({
     if (booking?.status !== 'held') return { state: 'idle', text: '' };
     const uncertain = current.state === 'uncertain';
     let text = uncertain ? 'Результат неизвестен, проверяем'
-      : current.state === 'sending' ? 'Отправляем запрос оплаты…' : 'Ожидаем подтверждение оплаты';
+      : current.state === 'sending' ? 'Отправляем запрос оплаты…'
+        : checkoutUrl ? 'Ожидаем оплату на странице оплаты в другой вкладке' : 'Ожидаем подтверждение оплаты';
     if (retryAllowed()) {
-      text += '. Платёж мог не пройти. Повторный запрос безопасен: пока прежний платёж обрабатывается, '
-        + 'сервер не спишет деньги второй раз.';
+      text += (checkoutUrl
+        ? '. Если платёж там отклонён или отменён, повтори запрос оплаты и оплати снова.'
+        : '. Платёж мог не пройти.')
+        + ' Повторный запрос безопасен: пока прежний платёж обрабатывается, сервер не спишет деньги второй раз.';
     }
     return { state: uncertain ? 'uncertain' : 'pending', text };
   }
@@ -423,6 +468,9 @@ export function startApp({
     $('pay').hidden = !held;
     $('pay').disabled = !payable() || Boolean(payment());
     setLabel($('pay'), demo ? 'Оплата недоступна в демо ' : payment() ? 'Обработка платежа… ' : 'Перейти к оплате ');
+    const link = $('checkout-link');
+    link.hidden = !(checkoutUrl && held && payment() && !expiring);
+    if (!link.hidden) link.href = checkoutPage(booking.id);
     $('pay-retry').hidden = !retryAllowed();
     $('pay-retry').disabled = !payable();
     $('new-selection').hidden = !booking || held;

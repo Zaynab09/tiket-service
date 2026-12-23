@@ -1,24 +1,23 @@
 # Запуск на своём компьютере без сервера преподавателя: оплата учебная.
+# Платёжная система (payment/) запускается отдельно и первой: она создаёт сеть tiket-pay.
 services:
   db:
     restart: unless-stopped
   api:
     restart: unless-stopped
+    networks:
+      default:
+      tiket-pay:
+        # Под этим именем платёжная система отправляет webhook.
+        aliases: [tiket-api]
   nginx:
     restart: unless-stopped
-  fakepay:
-    image: python:3.12-slim
-    restart: unless-stopped
-    environment:
-      TEAM_TOKEN: ${TEAM_TOKEN:?set TEAM_TOKEN in .env}
-      PYTHONUNBUFFERED: "1"
-    command: ["python", "/app/fake_provider.py"]
     volumes:
-      - ./local/fake_provider.py:/app/fake_provider.py:ro
-      - fakepay:/data
+      - ./local/config.js:/usr/share/nginx/html/ui/config.js:ro
 networks:
   default:
     ipam:
       config: [{subnet: "${LOCAL_SUBNET:-10.214.5.0/28}"}]
-volumes:
-  fakepay:
+  tiket-pay:
+    external: true
+    name: tiket-pay
